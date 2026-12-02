@@ -2277,16 +2277,16 @@ func BaseContainerLabels(whiteList []string) func(container *info.ContainerInfo)
 type scrapeDescs struct {
 	// key identifies the base-label layout the descs were built for.
 	key            string
-	creationTime   *prometheus.Desc
-	startTime      *prometheus.Desc
-	cpuPeriod      *prometheus.Desc
-	cpuQuota       *prometheus.Desc
-	cpuShares      *prometheus.Desc
-	memLimit       *prometheus.Desc
-	memSwapLimit   *prometheus.Desc
-	memReservation *prometheus.Desc
+	creationTime   *sampleDesc
+	startTime      *sampleDesc
+	cpuPeriod      *sampleDesc
+	cpuQuota       *sampleDesc
+	cpuShares      *sampleDesc
+	memLimit       *sampleDesc
+	memSwapLimit   *sampleDesc
+	memReservation *sampleDesc
 	// metrics[i] is the desc for c.containerMetrics[i].
-	metrics []*prometheus.Desc
+	metrics []*sampleDesc
 }
 
 // descsFor returns the descs for the given base-label layout. Only the most
@@ -2302,20 +2302,25 @@ func (c *PrometheusCollector) descsFor(labels []string) *scrapeDescs {
 	// The cached descs hold on to this slice; give them a private copy with
 	// no spare capacity so nothing can append into it in place.
 	labels = append(make([]string, 0, len(labels)), labels...)
+	specDesc := func(name, help string) *sampleDesc {
+		return newSampleDesc(prometheus.NewDesc(name, help, labels, nil), labels)
+	}
 	d := &scrapeDescs{
 		key:            key,
-		creationTime:   prometheus.NewDesc("container_creation_time_seconds", "Container creation time since unix epoch in seconds.", labels, nil),
-		startTime:      prometheus.NewDesc("container_start_time_seconds", "Start time of the container since unix epoch in seconds.", labels, nil),
-		cpuPeriod:      prometheus.NewDesc("container_spec_cpu_period", "CPU period of the container.", labels, nil),
-		cpuQuota:       prometheus.NewDesc("container_spec_cpu_quota", "CPU quota of the container.", labels, nil),
-		cpuShares:      prometheus.NewDesc("container_spec_cpu_shares", "CPU share of the container.", labels, nil),
-		memLimit:       prometheus.NewDesc("container_spec_memory_limit_bytes", "Memory limit for the container.", labels, nil),
-		memSwapLimit:   prometheus.NewDesc("container_spec_memory_swap_limit_bytes", "Memory swap limit for the container.", labels, nil),
-		memReservation: prometheus.NewDesc("container_spec_memory_reservation_limit_bytes", "Memory reservation limit for the container.", labels, nil),
-		metrics:        make([]*prometheus.Desc, len(c.containerMetrics)),
+		creationTime:   specDesc("container_creation_time_seconds", "Container creation time since unix epoch in seconds."),
+		startTime:      specDesc("container_start_time_seconds", "Start time of the container since unix epoch in seconds."),
+		cpuPeriod:      specDesc("container_spec_cpu_period", "CPU period of the container."),
+		cpuQuota:       specDesc("container_spec_cpu_quota", "CPU quota of the container."),
+		cpuShares:      specDesc("container_spec_cpu_shares", "CPU share of the container."),
+		memLimit:       specDesc("container_spec_memory_limit_bytes", "Memory limit for the container."),
+		memSwapLimit:   specDesc("container_spec_memory_swap_limit_bytes", "Memory swap limit for the container."),
+		memReservation: specDesc("container_spec_memory_reservation_limit_bytes", "Memory reservation limit for the container."),
+		metrics:        make([]*sampleDesc, len(c.containerMetrics)),
 	}
 	for i, cm := range c.containerMetrics {
-		d.metrics[i] = cm.desc(labels)
+		names := make([]string, 0, len(labels)+len(cm.extraLabels))
+		names = append(append(names, labels...), cm.extraLabels...)
+		d.metrics[i] = newSampleDesc(cm.desc(labels), names)
 	}
 	c.descCache.Store(d)
 	return d
@@ -2368,25 +2373,25 @@ func (c *PrometheusCollector) collectContainersInfo(ch chan<- prometheus.Metric)
 		}
 
 		// Container spec
-		ch <- prometheus.MustNewConstMetric(descs.creationTime, prometheus.GaugeValue, float64(cont.Spec.CreationTime.Unix()), values...)
+		ch <- descs.creationTime.sample(prometheus.GaugeValue, float64(cont.Spec.CreationTime.Unix()), values, nil)
 
 		startTime := cont.Spec.CreationTime
 		if !cont.Spec.StartTime.IsZero() {
 			startTime = cont.Spec.StartTime
 		}
-		ch <- prometheus.MustNewConstMetric(descs.startTime, prometheus.GaugeValue, float64(startTime.Unix()), values...)
+		ch <- descs.startTime.sample(prometheus.GaugeValue, float64(startTime.Unix()), values, nil)
 
 		if cont.Spec.HasCpu {
-			ch <- prometheus.MustNewConstMetric(descs.cpuPeriod, prometheus.GaugeValue, float64(cont.Spec.Cpu.Period), values...)
+			ch <- descs.cpuPeriod.sample(prometheus.GaugeValue, float64(cont.Spec.Cpu.Period), values, nil)
 			if cont.Spec.Cpu.Quota != 0 {
-				ch <- prometheus.MustNewConstMetric(descs.cpuQuota, prometheus.GaugeValue, float64(cont.Spec.Cpu.Quota), values...)
+				ch <- descs.cpuQuota.sample(prometheus.GaugeValue, float64(cont.Spec.Cpu.Quota), values, nil)
 			}
-			ch <- prometheus.MustNewConstMetric(descs.cpuShares, prometheus.GaugeValue, float64(cont.Spec.Cpu.Limit), values...)
+			ch <- descs.cpuShares.sample(prometheus.GaugeValue, float64(cont.Spec.Cpu.Limit), values, nil)
 		}
 		if cont.Spec.HasMemory {
-			ch <- prometheus.MustNewConstMetric(descs.memLimit, prometheus.GaugeValue, specMemoryValue(cont.Spec.Memory.Limit), values...)
-			ch <- prometheus.MustNewConstMetric(descs.memSwapLimit, prometheus.GaugeValue, specMemoryValue(cont.Spec.Memory.SwapLimit), values...)
-			ch <- prometheus.MustNewConstMetric(descs.memReservation, prometheus.GaugeValue, specMemoryValue(cont.Spec.Memory.Reservation), values...)
+			ch <- descs.memLimit.sample(prometheus.GaugeValue, specMemoryValue(cont.Spec.Memory.Limit), values, nil)
+			ch <- descs.memSwapLimit.sample(prometheus.GaugeValue, specMemoryValue(cont.Spec.Memory.SwapLimit), values, nil)
+			ch <- descs.memReservation.sample(prometheus.GaugeValue, specMemoryValue(cont.Spec.Memory.Reservation), values, nil)
 		}
 
 		// Now for the actual metrics
@@ -2400,10 +2405,7 @@ func (c *PrometheusCollector) collectContainersInfo(ch chan<- prometheus.Metric)
 			}
 			desc := descs.metrics[i]
 			for _, metricValue := range cm.getValues(stats) {
-				ch <- prometheus.NewMetricWithTimestamp(
-					metricValue.timestamp,
-					prometheus.MustNewConstMetric(desc, cm.valueType, float64(metricValue.value), append(values[:len(values):len(values)], metricValue.labels...)...),
-				)
+				ch <- desc.sampleAt(metricValue.timestamp, cm.valueType, float64(metricValue.value), values, metricValue.labels)
 			}
 		}
 		if c.includedMetrics.Has(container.AppMetrics) {
